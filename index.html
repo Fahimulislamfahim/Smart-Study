@@ -4,6 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>StudyFlow AI — Smart Study Companion</title>
+  <meta name="description" content="Personal study hub with syllabus tracking, exam routine countdowns, Pomodoro focus timer, flashcards, quizzes, and an AI Study Tutor — saved locally in your browser." />
+  <meta name="theme-color" content="#4F46E5" />
+  <meta property="og:title" content="StudyFlow AI — Smart Study Companion" />
+  <meta property="og:description" content="Track your syllabus, exam countdowns, focus sessions, flashcards, and study notes locally in your browser with optional Gemini AI." />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%234F46E5'/%3E%3Cstop offset='100%25' stop-color='%237C3AED'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M32 16L12 26l20 10 20-10-20-10zm-12 15v10c0 4 5.4 7 12 7s12-3 12-7V31l-12 6-12-6z' fill='%23fff'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -384,6 +390,50 @@
     /* Subtle translucent surfaces so calming 3D bokeh breathes softly behind */
     .bg-surface { background-color: rgba(255, 255, 255, 0.86); }
     .dark .dark\:bg-nightCard { background-color: rgba(26, 29, 37, 0.82); }
+
+    /* Modal & Backdrop entrance */
+    @keyframes modalCardIn {
+      from { opacity: 0; transform: translateY(10px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    #modal-root:not(.hidden) #modal-card {
+      animation: modalCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Respect reduced-motion preferences without breaking final states */
+    @media (prefers-reduced-motion: reduce) {
+      .view-enter,
+      .toast-enter,
+      .check-pop,
+      .topic-resolved-arrive,
+      #buddy-speech-pill,
+      #buddy-panel,
+      #modal-root:not(.hidden) #modal-card {
+        animation: none;
+      }
+      .stagger-grid > * {
+        opacity: 1;
+        animation: none;
+      }
+      .mastered-banner,
+      .breathe-halo,
+      #buddy-fab,
+      .buddy-eye,
+      .buddy-antenna {
+        animation: none;
+      }
+      .preserve-3d,
+      .calm-card,
+      #buddy-fab-wrap,
+      #notes-drawer {
+        transition-duration: 0.01s;
+      }
+      button:active:not(:disabled),
+      label.cursor-pointer:active,
+      #nav-links button:hover {
+        transform: none;
+      }
+    }
   </style>
 </head>
 <body class="bg-paper text-ink dark:bg-night dark:text-[#F1F0EC] antialiased transition-colors duration-200">
@@ -489,8 +539,8 @@
   </div>
 
   <!-- Notes Drawer Root -->
-  <div id="notes-drawer-backdrop" class="fixed inset-0 z-50 hidden bg-black/40 backdrop-blur-[1px]" onclick="closeNotesDrawer()"></div>
-  <aside id="notes-drawer" class="fixed inset-y-0 right-0 z-50 w-full max-w-xl bg-surface dark:bg-nightCard border-l border-line dark:border-nightLine shadow-2xl transform translate-x-full transition-transform duration-300 flex flex-col">
+  <div id="notes-drawer-backdrop" class="fixed inset-0 z-50 hidden bg-black/40 backdrop-blur-[1px] transition-opacity duration-200" onclick="closeNotesDrawer()"></div>
+  <aside id="notes-drawer" inert aria-hidden="true" aria-label="Topic Notes and Cheat-Sheet" class="fixed inset-y-0 right-0 z-50 w-full max-w-xl bg-surface dark:bg-nightCard border-l border-line dark:border-nightLine shadow-2xl transform translate-x-full transition-transform duration-300 flex flex-col">
     <div id="notes-drawer-content" class="flex flex-col h-full"></div>
   </aside>
 
@@ -585,10 +635,17 @@
       return null;
     }
 
+    let storageQuotaWarned = false;
     function safeSave() {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      } catch (e) { /* quota or sandbox restriction */ }
+        storageQuotaWarned = false;
+      } catch (e) {
+        if (!storageQuotaWarned) {
+          storageQuotaWarned = true;
+          setTimeout(() => showToast('Browser storage is full — export a backup or remove large images.', 'warning'), 0);
+        }
+      }
     }
 
     function uid(prefix = 'id') {
@@ -715,6 +772,14 @@
           shortMin: 5,
           longMin: 15,
           soundOn: true,
+        },
+        timerRuntime: {
+          running: false,
+          mode: 'focus',
+          totalSec: 25 * 60,
+          remainingSec: 25 * 60,
+          targetEndMs: 0,
+          courseId: '',
         }
       };
     }
@@ -752,6 +817,14 @@
           shortMin: 5,
           longMin: 15,
           soundOn: true,
+        },
+        timerRuntime: {
+          running: false,
+          mode: 'focus',
+          totalSec: 25 * 60,
+          remainingSec: 25 * 60,
+          targetEndMs: 0,
+          courseId: '',
         }
       };
     }
@@ -788,13 +861,13 @@
     let dashboardChart = null;
     let courseChart = null;
 
-    // Timer runtime
-    let timerMode = 'focus'; // 'focus' | 'short' | 'long'
-    let timerRemaining = (state.timer?.focusMin || 25) * 60;
-    let timerTotal = timerRemaining;
+    // Timer runtime (persisted across reloads via state.timerRuntime)
+    let timerMode = state.timerRuntime?.mode || 'focus'; // 'focus' | 'short' | 'long'
+    let timerTotal = Math.max(60, Number(state.timerRuntime?.totalSec || (state.timer?.focusMin || 25) * 60));
+    let timerRemaining = Math.max(0, Number(state.timerRuntime?.remainingSec ?? timerTotal));
     let timerRunning = false;
     let timerInterval = null;
-    let timerCourseId = state.courses[0]?.id || '';
+    let timerCourseId = state.timerRuntime?.courseId || state.courses[0]?.id || '';
     let audioCtx = null;
 
     // =========================================================================
@@ -2115,7 +2188,7 @@
           <div class="flex items-end gap-1.5">
             <label class="cursor-pointer p-2 rounded-xl bg-paper dark:bg-[#13151B] border border-line dark:border-nightLine hover:border-accent-500 text-muted shrink-0" title="Upload image">
               <i data-lucide="image-plus" class="w-4 h-4"></i>
-              <input type="file" accept="image/*" class="hidden" onchange="handleBuddyImageSelect(event)" />
+              <input id="buddy-image-input" name="buddy-image-input" type="file" accept="image/*" class="hidden" onchange="handleBuddyImageSelect(event)" />
             </label>
             <textarea id="buddy-input" rows="1" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); sendBuddyMessage();}" onpaste="handleBuddyPaste(event)" placeholder="Ask anything across all courses..." class="flex-1 px-3 py-2 rounded-xl bg-paper dark:bg-[#13151B] border border-line dark:border-nightLine text-xs focus:outline-none focus:border-accent-500 resize-none max-h-24"></textarea>
             <button onclick="sendBuddyMessage()" ${isChatLoading ? 'disabled' : ''} class="p-2 rounded-xl bg-accent-500 hover:bg-accent-600 disabled:opacity-50 text-white shrink-0" title="Send">
@@ -2736,7 +2809,11 @@ Rules for <studyflow_actions>:
                 <button onclick="navigate('syllabus')" class="text-xs font-semibold text-accent-600 dark:text-indigo-400 hover:underline">Full Syllabus</button>
               </div>
               ${topTasks.length === 0 ? `
-                <div class="text-center py-8 text-sm text-muted dark:text-slate-400">All syllabus topics completed! Nice work.</div>
+                <div class="text-center py-8 text-sm text-muted dark:text-slate-400">
+                  ${ov.total === 0
+                    ? 'No syllabus topics yet. Add a course and topics to start tracking!<div class="mt-3"><button onclick="navigate(\'syllabus\')" class="px-3.5 py-1.5 rounded-xl bg-accent-50 dark:bg-indigo-500/15 text-accent-700 dark:text-indigo-300 text-xs font-semibold hover:bg-accent-100">Go to Syllabus →</button></div>'
+                    : 'All syllabus topics completed! Nice work.'}
+                </div>
               ` : `
                 <div class="space-y-2.5">
                   ${topTasks.map(({ course, topic }) => `
@@ -2834,7 +2911,7 @@ Rules for <studyflow_actions>:
           },
           scales: {
             x: { grid: { display: false }, ticks: { color: tickColor } },
-            y: { beginAtZero: true, grid: { color: gridColor }, ticks: { color: tickColor } }
+            y: { beginAtZero: true, suggestedMax: Math.max(60, state.settings.dailyGoalMin || 60), grid: { color: gridColor }, ticks: { color: tickColor, precision: 0 } }
           }
         }
       });
@@ -2970,6 +3047,9 @@ Rules for <studyflow_actions>:
           </div>
 
           <div class="flex items-center gap-1 shrink-0">
+            <button onclick="openEditTopicModal('${course.id}','${t.id}')" class="p-1.5 rounded-lg text-muted hover:text-ink dark:hover:text-white hover:bg-paper dark:hover:bg-slate-800" title="Edit topic">
+              <i data-lucide="pencil" class="w-4 h-4"></i>
+            </button>
             <button onclick="openNotesDrawer('${course.id}','${t.id}')" class="p-1.5 rounded-lg text-muted hover:text-ink dark:hover:text-white hover:bg-paper dark:hover:bg-slate-800" title="Notes & Cheat-sheet">
               <i data-lucide="notebook-pen" class="w-4 h-4"></i>
             </button>
@@ -3173,6 +3253,51 @@ Rules for <studyflow_actions>:
       safeSave();
       render();
       showToast('Topic removed', 'info');
+    }
+
+    function openEditTopicModal(courseId, topicId) {
+      const course = state.courses.find(c => c.id === courseId);
+      const topic = course?.topics.find(t => t.id === topicId);
+      if (!course || !topic) return;
+      openModal(`
+        <div class="p-6">
+          <h3 class="text-lg font-bold mb-4">Edit Topic · ${esc(course.code)}</h3>
+          <div class="space-y-3">
+            <div>
+              <label for="et-title" class="block text-xs font-semibold mb-1">Topic Title</label>
+              <input id="et-title" type="text" value="${esc(topic.title)}" class="w-full px-3 py-2 text-sm rounded-xl bg-paper dark:bg-[#13151B] border border-line dark:border-nightLine focus:outline-none focus:border-accent-500" />
+            </div>
+            <div>
+              <label for="et-prio" class="block text-xs font-semibold mb-1">Priority</label>
+              <select id="et-prio" class="w-full px-3 py-2 text-sm rounded-xl bg-paper dark:bg-[#13151B] border border-line dark:border-nightLine focus:outline-none focus:border-accent-500">
+                <option value="high" ${topic.priority === 'high' ? 'selected' : ''}>High Priority</option>
+                <option value="medium" ${topic.priority === 'medium' ? 'selected' : ''}>Medium Priority</option>
+                <option value="low" ${topic.priority === 'low' ? 'selected' : ''}>Low Priority</option>
+              </select>
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 mt-5">
+            <button onclick="closeModal()" class="px-4 py-2 rounded-xl text-sm border border-line dark:border-nightLine">Cancel</button>
+            <button onclick="saveEditedTopic('${course.id}','${topic.id}')" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent-500 hover:bg-accent-600 text-white">Save Changes</button>
+          </div>
+        </div>
+      `);
+      setTimeout(() => document.getElementById('et-title')?.focus(), 50);
+    }
+
+    function saveEditedTopic(courseId, topicId) {
+      const course = state.courses.find(c => c.id === courseId);
+      const topic = course?.topics.find(t => t.id === topicId);
+      if (!topic) return;
+      const title = document.getElementById('et-title')?.value.trim();
+      const prio = document.getElementById('et-prio')?.value;
+      if (!title) { showToast('Topic title is required', 'warning'); return; }
+      topic.title = title;
+      if (['high', 'medium', 'low'].includes(prio)) topic.priority = prio;
+      safeSave();
+      closeModal();
+      render();
+      showToast('Topic updated', 'success');
     }
 
     function confirmDeleteCourse(courseId) {
@@ -3423,14 +3548,20 @@ Rules for <studyflow_actions>:
       activeNotesTarget = { courseId, topicId };
       notesTab = 'edit';
       renderNotesDrawer();
+      const drawer = document.getElementById('notes-drawer');
       document.getElementById('notes-drawer-backdrop').classList.remove('hidden');
-      document.getElementById('notes-drawer').classList.remove('translate-x-full');
+      drawer.removeAttribute('inert');
+      drawer.setAttribute('aria-hidden', 'false');
+      drawer.classList.remove('translate-x-full');
     }
 
     function closeNotesDrawer() {
       saveNotesDraft(true);
+      const drawer = document.getElementById('notes-drawer');
       document.getElementById('notes-drawer-backdrop').classList.add('hidden');
-      document.getElementById('notes-drawer').classList.add('translate-x-full');
+      drawer.classList.add('translate-x-full');
+      drawer.setAttribute('inert', '');
+      drawer.setAttribute('aria-hidden', 'true');
       activeNotesTarget = null;
       render();
     }
@@ -3505,6 +3636,33 @@ Rules for <studyflow_actions>:
       if (!course || !topic) return;
       const btn = document.getElementById('btn-ai-notes');
       if (btn) { btn.disabled = true; btn.innerHTML = 'Generating...'; }
+      const hasKey = Boolean((state.settings.apiKey || '').trim());
+      if (!hasKey) {
+        const template = [
+          `## ${topic.title} — Study Cheat-Sheet`,
+          `- **Course:** ${course.code} (${course.name})`,
+          `- **Priority:** ${(topic.priority || 'medium').toUpperCase()}`,
+          '',
+          '### Key Concepts & Definitions',
+          '- Core idea 1: ',
+          '- Core idea 2: ',
+          '',
+          '### Formulas / Complexity / Rules',
+          '- ',
+          '',
+          '### Exam Checklist',
+          '- [ ] Summarize main steps in your own words',
+          '- [ ] Solve 2 practice problems without notes',
+          '',
+          '> Tip: Add a free Gemini API key in **Settings & API** to auto-fill AI cheat-sheets.'
+        ].join('\n');
+        topic.notes = (topic.notes ? topic.notes + '\n\n' : '') + template;
+        safeSave();
+        notesTab = 'edit';
+        renderNotesDrawer();
+        showToast('Offline cheat-sheet template added! (Add Gemini API key for AI notes)', 'info');
+        return;
+      }
       try {
         const text = await callGemini({
           contents: [{ role: 'user', parts: [{ text: `Create a concise, high-yield exam revision cheat-sheet in clean Markdown for the topic "${topic.title}" in the course "${course.code} — ${course.name}". Include key concepts, formulas/complexity if relevant, and 2 quick exam tips. Keep it crisp and scannable.` }] }],
@@ -3538,8 +3696,11 @@ Rules for <studyflow_actions>:
             <div class="flex flex-wrap gap-2">
               <label class="cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-accent-500 hover:bg-accent-600 text-white text-sm font-semibold transition-colors">
                 <i data-lucide="upload" class="w-4 h-4"></i> Upload Routine Image
-                <input type="file" accept="image/*" class="hidden" onchange="handleRoutineImageUpload(event)" />
+                <input id="routine-image-input" name="routine-image-input" type="file" accept="image/*" class="hidden" onchange="handleRoutineImageUpload(event)" />
               </label>
+              <button onclick="openSmartStudyPlanModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100 text-sm font-semibold transition-colors">
+                <i data-lucide="wand-2" class="w-4 h-4"></i> Smart Study Plan
+              </button>
               <button onclick="openAddRoutineModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-paper dark:bg-slate-800 border border-line dark:border-nightLine hover:border-accent-500 text-sm font-semibold transition-colors">
                 <i data-lucide="plus" class="w-4 h-4"></i> Add Exam
               </button>
@@ -3648,6 +3809,70 @@ Rules for <studyflow_actions>:
       } catch (err) {
         showToast(err.message, 'error');
       }
+    }
+
+    function openSmartStudyPlanModal() {
+      const upcoming = getUpcomingExams();
+      const pending = [];
+      for (const c of state.courses) {
+        const exam = upcoming.find(r => r.courseId === c.id || (r.courseCode || '').toLowerCase() === (c.code || '').toLowerCase());
+        const daysLeft = exam ? getDaysUntil(exam.date) : null;
+        for (const t of c.topics) {
+          if (!t.done) {
+            const pWeight = t.priority === 'high' ? 3 : t.priority === 'medium' ? 2 : 1;
+            const urgency = daysLeft !== null ? Math.max(0, 30 - daysLeft) : 0;
+            pending.push({ course: c, topic: t, daysLeft, score: pWeight * 10 + urgency });
+          }
+        }
+      }
+      pending.sort((a, b) => b.score - a.score);
+      if (!pending.length) {
+        openModal(`
+          <div class="p-6 text-center space-y-3">
+            <h3 class="text-lg font-bold">Smart Study Plan</h3>
+            <p class="text-sm text-muted">No pending syllabus topics found! Add courses & topics in Syllabus first, or you've already completed everything.</p>
+            <button onclick="closeModal(); navigate('syllabus');" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent-500 text-white">Go to Syllabus</button>
+          </div>
+        `, 'max-w-md');
+        return;
+      }
+      const dailyGoal = Number(state.settings.dailyGoalMin) || 120;
+      const blocksPerDay = Math.max(2, Math.min(4, Math.round(dailyGoal / 30)));
+      const days = ['Today', 'Tomorrow', 'Day 3'];
+      let idx = 0;
+      const planHtml = days.map(day => {
+        const slice = pending.slice(idx, idx + blocksPerDay);
+        idx += blocksPerDay;
+        if (!slice.length) return '';
+        return `
+          <div class="rounded-xl bg-paper/70 dark:bg-[#13151B] border border-line dark:border-nightLine p-3.5">
+            <div class="text-xs font-bold uppercase tracking-wider text-accent-600 dark:text-indigo-400 mb-2">${day} · ${slice.length * 30} min</div>
+            <div class="space-y-1.5">
+              ${slice.map(item => `
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="truncate"><strong>${esc(item.course.code)}</strong> — ${esc(item.topic.title)}</span>
+                  <span class="shrink-0 px-1.5 py-0.5 rounded bg-surface dark:bg-slate-800 border border-line dark:border-nightLine text-[10px] font-semibold uppercase">${esc(item.topic.priority)}${item.daysLeft !== null ? ` · ${item.daysLeft}d` : ''}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+      openModal(`
+        <div class="p-6 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="text-lg font-bold">Smart 3-Day Study Plan</h3>
+              <p class="text-xs text-muted">Prioritized automatically from your exam countdowns & topic priorities.</p>
+            </div>
+          </div>
+          <div class="space-y-2.5">${planHtml}</div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button onclick="closeModal()" class="px-4 py-2 rounded-xl text-sm border border-line dark:border-nightLine">Close</button>
+            <button onclick="closeModal(); navigate('timer');" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent-500 hover:bg-accent-600 text-white">Start Focus Timer →</button>
+          </div>
+        </div>
+      `, 'max-w-lg');
     }
 
     function removeRoutineImage() {
@@ -3805,7 +4030,7 @@ Rules for <studyflow_actions>:
               </div>
             </div>
             <div class="flex items-center gap-2">
-              <select onchange="selectedChatCourseId=this.value" class="px-2.5 py-1.5 text-xs rounded-xl bg-surface dark:bg-nightCard border border-line dark:border-nightLine focus:outline-none focus:border-accent-500">
+              <select id="chat-course-select" name="chat-course-select" aria-label="Chat course context" onchange="selectedChatCourseId=this.value" class="px-2.5 py-1.5 text-xs rounded-xl bg-surface dark:bg-nightCard border border-line dark:border-nightLine focus:outline-none focus:border-accent-500">
                 <option value="">No course context</option>
                 ${state.courses.map(c => `<option value="${c.id}" ${selectedChatCourseId === c.id ? 'selected' : ''}>${esc(c.code)} (${getCourseProgress(c).pct}%)</option>`).join('')}
               </select>
@@ -3871,7 +4096,7 @@ Rules for <studyflow_actions>:
             <div class="flex items-end gap-2">
               <label class="cursor-pointer p-2.5 rounded-xl bg-paper dark:bg-[#13151B] border border-line dark:border-nightLine hover:border-accent-500 text-muted hover:text-accent-600 shrink-0" title="Attach image (notes, diagram, problem)">
                 <i data-lucide="image-plus" class="w-5 h-5"></i>
-                <input type="file" accept="image/*" class="hidden" onchange="handleChatImageSelect(event)" />
+                <input id="chat-image-input" name="chat-image-input" type="file" accept="image/*" class="hidden" onchange="handleChatImageSelect(event)" />
               </label>
               <textarea id="chat-input" rows="1" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); sendChatMessage();}" onpaste="handleChatPaste(event)" placeholder="Ask a question, paste an image (Ctrl+V), or upload notes..." class="flex-1 px-3.5 py-2.5 rounded-xl bg-paper dark:bg-[#13151B] border border-line dark:border-nightLine text-sm focus:outline-none focus:border-accent-500 resize-none max-h-32"></textarea>
               <button onclick="sendChatMessage()" ${isChatLoading ? 'disabled' : ''} class="p-2.5 rounded-xl bg-accent-500 hover:bg-accent-600 disabled:opacity-50 text-white shrink-0 transition-colors" title="Send">
@@ -4060,7 +4285,7 @@ Rules for <studyflow_actions>:
               <button onclick="flashcardMode='quiz'; render();" class="px-4 py-2 rounded-xl text-sm font-semibold transition-colors ${flashcardMode === 'quiz' ? 'bg-accent-500 text-white' : 'bg-paper dark:bg-slate-800 text-muted hover:text-ink dark:hover:text-white'}">Quick Quiz</button>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <select onchange="activeFlashcardCourse=this.value; flashcardIndex=0; flashcardFlipped=false; render();" class="px-3 py-2 text-xs rounded-xl bg-paper dark:bg-[#13151B] border border-line dark:border-nightLine focus:outline-none">
+              <select id="flashcard-course-select" name="flashcard-course-select" aria-label="Filter flashcards by course" onchange="activeFlashcardCourse=this.value; flashcardIndex=0; flashcardFlipped=false; render();" class="px-3 py-2 text-xs rounded-xl bg-paper dark:bg-[#13151B] border border-line dark:border-nightLine focus:outline-none">
                 <option value="all" ${activeFlashcardCourse === 'all' ? 'selected' : ''}>All Courses</option>
                 ${state.courses.map(c => `<option value="${c.id}" ${activeFlashcardCourse === c.id ? 'selected' : ''}>${esc(c.code)}</option>`).join('')}
               </select>
@@ -4072,15 +4297,25 @@ Rules for <studyflow_actions>:
 
           ${flashcardMode === 'cards' ? `
             ${!current ? `
-              <div class="rounded-2xl bg-surface dark:bg-nightCard border border-dashed border-line dark:border-nightLine p-12 text-center">
-                <i data-lucide="layers" class="w-8 h-8 mx-auto text-muted mb-2"></i>
-                <p class="font-semibold">No flashcards in this course yet</p>
-                <p class="text-sm text-muted mt-1">Click “AI Generate Cards” or switch to All Courses.</p>
+              <div class="rounded-2xl bg-surface dark:bg-nightCard border border-dashed border-line dark:border-nightLine p-10 text-center space-y-3">
+                <i data-lucide="layers" class="w-8 h-8 mx-auto text-muted"></i>
+                <p class="font-semibold">No flashcards in this view yet</p>
+                <p class="text-sm text-muted max-w-md mx-auto">Add a custom card manually, generate practice cards from your syllabus offline, or load sample cards.</p>
+                <div class="flex flex-wrap items-center justify-center gap-2 pt-2">
+                  <button onclick="openAddCardModal()" class="px-3.5 py-2 rounded-xl bg-accent-500 hover:bg-accent-600 text-white text-xs font-semibold">+ Add Flashcard</button>
+                  <button onclick="generateFlashcardsFromSyllabus()" class="px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-xs font-semibold hover:bg-emerald-100">From Syllabus (Offline)</button>
+                  <button onclick="loadSampleFlashcards()" class="px-3.5 py-2 rounded-xl bg-paper dark:bg-slate-800 border border-line dark:border-nightLine text-xs font-semibold hover:border-accent-500">Load Sample Cards</button>
+                </div>
               </div>
             ` : `
               <div class="flex items-center justify-between text-xs text-muted px-1">
                 <span>Card ${flashcardIndex + 1} of ${cards.length}</span>
-                <span class="font-semibold text-emerald-600 dark:text-emerald-400">${masteredCount}/${cards.length} mastered</span>
+                <div class="flex items-center gap-3">
+                  <span class="font-semibold text-emerald-600 dark:text-emerald-400">${masteredCount}/${cards.length} mastered</span>
+                  <button onclick="deleteFlashcard('${current.id}')" class="text-muted hover:text-rose-600 inline-flex items-center gap-1" title="Delete this flashcard">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Delete
+                  </button>
+                </div>
               </div>
 
               <!-- Flip Card -->
@@ -4112,7 +4347,7 @@ Rules for <studyflow_actions>:
                 <button onclick="openAddCardModal()" class="text-xs font-semibold text-accent-600 dark:text-indigo-400 hover:underline">+ Add custom flashcard manually</button>
               </div>
             `}
-          ` : renderQuizSection()}
+          ` : `<div id="quiz-container">${renderQuizSection()}</div>`}
         </div>
       `;
     }
@@ -4139,7 +4374,7 @@ Rules for <studyflow_actions>:
                 <div class="font-bold text-emerald-800 dark:text-emerald-300">Quiz Score: ${score} / ${state.quiz.length} (${Math.round((score / state.quiz.length) * 100)}%)</div>
                 <div class="text-xs text-emerald-700 dark:text-emerald-400">Review the explanations below to strengthen weak spots.</div>
               </div>
-              <button onclick="quizAnswers={}; quizSubmitted=false; render();" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold">Retry</button>
+              <button onclick="quizAnswers={}; quizSubmitted=false; updateQuizDOM();" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold">Retry</button>
             </div>
           ` : ''}
 
@@ -4157,7 +4392,7 @@ Rules for <studyflow_actions>:
                     cls = 'bg-accent-50 dark:bg-indigo-500/20 border-accent-500 text-accent-900 dark:text-indigo-200';
                   }
                   return `
-                    <button onclick="if(!quizSubmitted){quizAnswers[${idx}]=${oIdx}; render();}" class="w-full text-left px-3.5 py-2.5 rounded-xl border text-sm transition-colors ${cls}">
+                    <button type="button" onclick="selectQuizOption(${idx}, ${oIdx})" class="w-full text-left px-3.5 py-2.5 rounded-xl border text-sm transition-colors ${cls}">
                       <span class="font-bold mr-2">${String.fromCharCode(65 + oIdx)}.</span>${esc(opt)}
                     </button>
                   `;
@@ -4169,7 +4404,7 @@ Rules for <studyflow_actions>:
 
           ${!quizSubmitted ? `
             <div class="flex justify-end">
-              <button onclick="quizSubmitted=true; render();" class="px-5 py-2.5 rounded-xl bg-accent-500 hover:bg-accent-600 text-white text-sm font-semibold shadow-sm">Submit Quiz</button>
+              <button type="button" onclick="submitQuiz()" class="px-5 py-2.5 rounded-xl bg-accent-500 hover:bg-accent-600 text-white text-sm font-semibold shadow-sm">Submit Quiz</button>
             </div>
           ` : ''}
         </div>
@@ -4190,6 +4425,85 @@ Rules for <studyflow_actions>:
       flashcardIndex = (flashcardIndex + 1) % cards.length;
       flashcardFlipped = false;
       render();
+    }
+
+    function updateQuizDOM() {
+      const el = document.getElementById('quiz-container');
+      if (el) {
+        el.innerHTML = renderQuizSection();
+        if (window.lucide) lucide.createIcons();
+      } else {
+        render();
+      }
+    }
+
+    function selectQuizOption(idx, oIdx) {
+      if (quizSubmitted) return;
+      quizAnswers[idx] = oIdx;
+      updateQuizDOM();
+    }
+
+    function submitQuiz() {
+      if (!state.quiz.length) return;
+      quizSubmitted = true;
+      updateQuizDOM();
+    }
+
+    function deleteFlashcard(id) {
+      state.flashcards = state.flashcards.filter(f => f.id !== id);
+      flashcardFlipped = false;
+      flashcardIndex = 0;
+      safeSave();
+      render();
+      showToast('Flashcard deleted', 'info');
+    }
+
+    function loadSampleFlashcards() {
+      const fallbackCourseId = state.courses[0]?.id || 'sample';
+      const samples = [
+        { front: 'What is the time complexity of Binary Search on a sorted array?', back: 'O(log n) time and O(1) auxiliary space (iterative).' },
+        { front: 'Contrast Stack (LIFO) vs Queue (FIFO) with one classic use case each.', back: 'Stack: Last-In, First-Out (DFS, call stack).\nQueue: First-In, First-Out (BFS, task scheduling).' },
+        { front: 'What is the difference between a Process and a Thread?', back: 'A process has its own isolated memory space; threads share the same process memory space and heap while keeping separate stacks/registers.' },
+        { front: 'When does Database 2NF (Second Normal Form) fail?', back: 'When a non-prime attribute depends on only part of a composite primary key (partial dependency).' }
+      ];
+      samples.forEach(s => state.flashcards.unshift({ id: uid('fc'), courseId: fallbackCourseId, front: s.front, back: s.back, mastered: false }));
+      flashcardIndex = 0;
+      flashcardFlipped = false;
+      safeSave();
+      render();
+      showToast(`Loaded ${samples.length} sample flashcards`, 'success');
+    }
+
+    function generateFlashcardsFromSyllabus() {
+      const targetCourses = activeFlashcardCourse === 'all' ? state.courses : state.courses.filter(c => c.id === activeFlashcardCourse);
+      const topics = [];
+      for (const c of targetCourses) {
+        for (const t of c.topics) {
+          topics.push({ course: c, topic: t });
+        }
+      }
+      if (!topics.length) {
+        showToast('Add courses & topics in Syllabus first, or load sample cards.', 'warning');
+        return;
+      }
+      const picked = topics.slice(0, 6);
+      picked.forEach(({ course, topic }) => {
+        const back = topic.notes && topic.notes.trim()
+          ? topic.notes.trim().slice(0, 260) + (topic.notes.trim().length > 260 ? '...' : '')
+          : `Course: ${course.code} (${course.name})\nPriority: ${(topic.priority || 'medium').toUpperCase()}\nTip: Open Notes & Cheat-Sheet on this topic to add key formulas & definitions.`;
+        state.flashcards.unshift({
+          id: uid('fc'),
+          courseId: course.id,
+          front: `[${course.code}] Explain key concepts of: ${topic.title}`,
+          back,
+          mastered: false
+        });
+      });
+      flashcardIndex = 0;
+      flashcardFlipped = false;
+      safeSave();
+      render();
+      showToast(`Created ${picked.length} study flashcards from your syllabus!`, 'success');
     }
 
     function markCardMastered(id, mastered) {
@@ -4270,6 +4584,16 @@ Rules for <studyflow_actions>:
     }
 
     async function generateFlashcardsWithAI() {
+      const hasKey = Boolean((state.settings.apiKey || '').trim());
+      if (!hasKey) {
+        if (flashcardMode === 'cards') {
+          if (state.courses.some(c => c.topics.length)) generateFlashcardsFromSyllabus();
+          else loadSampleFlashcards();
+        } else {
+          loadSampleQuiz();
+        }
+        return;
+      }
       const course = state.courses.find(c => c.id === activeFlashcardCourse) || state.courses[0];
       if (!course) { showToast('Add a course first', 'warning'); return; }
       isGeneratingQuiz = true;
@@ -4335,6 +4659,75 @@ Rules for <studyflow_actions>:
       }
     }
 
+    function saveTimerRuntime(targetEndMs = 0) {
+      state.timerRuntime = {
+        running: timerRunning,
+        mode: timerMode,
+        totalSec: timerTotal,
+        remainingSec: timerRemaining,
+        targetEndMs,
+        courseId: timerCourseId,
+      };
+      safeSave();
+    }
+
+    function completeTimerSession(minsOverride = null) {
+      stopTimerInterval();
+      timerRunning = false;
+      playChime();
+      if (timerMode === 'focus') {
+        const mins = minsOverride ?? Math.round(timerTotal / 60);
+        state.studyLogs.push({ date: addDaysISO(0), minutes: mins, courseId: timerCourseId, label: 'Focus Session' });
+        const today = addDaysISO(0);
+        if (state.settings.lastStudyDate !== today) {
+          state.settings.streak = (state.settings.streak || 0) + 1;
+          state.settings.lastStudyDate = today;
+        }
+        showToast(`Session complete! Logged ${mins} min.`, 'success');
+      } else {
+        showToast('Break finished! Ready to focus.', 'info');
+      }
+      timerRemaining = timerTotal;
+      saveTimerRuntime(0);
+      render();
+    }
+
+    function startTimerTick(targetEndMs) {
+      stopTimerInterval();
+      timerInterval = setInterval(() => {
+        const left = Math.max(0, Math.ceil((targetEndMs - Date.now()) / 1000));
+        timerRemaining = left;
+        if (left > 0) {
+          updateTimerUI();
+        } else {
+          completeTimerSession();
+        }
+      }, 1000);
+    }
+
+    function restoreTimerRuntime() {
+      const rt = state.timerRuntime;
+      if (!rt) return;
+      timerMode = ['focus', 'short', 'long'].includes(rt.mode) ? rt.mode : 'focus';
+      timerTotal = Math.max(60, Number(rt.totalSec) || 25 * 60);
+      timerCourseId = rt.courseId || state.courses[0]?.id || '';
+      if (rt.running && rt.targetEndMs) {
+        const left = Math.ceil((rt.targetEndMs - Date.now()) / 1000);
+        if (left > 0) {
+          timerRunning = true;
+          timerRemaining = left;
+          startTimerTick(rt.targetEndMs);
+        } else {
+          timerRunning = false;
+          timerRemaining = 0;
+          completeTimerSession();
+        }
+      } else {
+        timerRunning = false;
+        timerRemaining = Math.max(0, Math.min(timerTotal, Number(rt.remainingSec ?? timerTotal)));
+      }
+    }
+
     function switchTimerMode(mode) {
       stopTimerInterval();
       timerRunning = false;
@@ -4342,6 +4735,8 @@ Rules for <studyflow_actions>:
       const mins = mode === 'focus' ? state.timer.focusMin : mode === 'short' ? state.timer.shortMin : state.timer.longMin;
       timerTotal = Math.max(60, Number(mins || 25) * 60);
       timerRemaining = timerTotal;
+      saveTimerRuntime(0);
+      updateTimerUI();
       render();
     }
 
@@ -4353,36 +4748,14 @@ Rules for <studyflow_actions>:
       if (timerRunning) {
         stopTimerInterval();
         timerRunning = false;
+        saveTimerRuntime(0);
         render();
         return;
       }
       timerRunning = true;
-      stopTimerInterval();
-      timerInterval = setInterval(() => {
-        if (timerRemaining > 0) {
-          timerRemaining--;
-          updateTimerUI();
-        } else {
-          stopTimerInterval();
-          timerRunning = false;
-          playChime();
-          if (timerMode === 'focus') {
-            const mins = Math.round(timerTotal / 60);
-            state.studyLogs.push({ date: addDaysISO(0), minutes: mins, courseId: timerCourseId, label: 'Focus Session' });
-            const today = addDaysISO(0);
-            if (state.settings.lastStudyDate !== today) {
-              state.settings.streak = (state.settings.streak || 0) + 1;
-              state.settings.lastStudyDate = today;
-            }
-            safeSave();
-            showToast(`Session complete! Logged ${mins} min.`, 'success');
-          } else {
-            showToast('Break finished! Ready to focus.', 'info');
-          }
-          timerRemaining = timerTotal;
-          render();
-        }
-      }, 1000);
+      const targetEndMs = Date.now() + timerRemaining * 1000;
+      saveTimerRuntime(targetEndMs);
+      startTimerTick(targetEndMs);
       render();
     }
 
@@ -4390,6 +4763,8 @@ Rules for <studyflow_actions>:
       stopTimerInterval();
       timerRunning = false;
       timerRemaining = timerTotal;
+      saveTimerRuntime(0);
+      updateTimerUI();
       render();
     }
 
@@ -4436,7 +4811,7 @@ Rules for <studyflow_actions>:
             </div>
 
             <div class="w-full max-w-xs mb-5">
-              <select onchange="timerCourseId=this.value" class="w-full px-3 py-2 text-xs rounded-xl bg-paper dark:bg-[#13151B] border border-line dark:border-nightLine focus:outline-none">
+              <select id="timer-course-select" name="timer-course-select" aria-label="Course for focus session" onchange="timerCourseId=this.value; saveTimerRuntime(state.timerRuntime?.targetEndMs || 0);" class="w-full px-3 py-2 text-xs rounded-xl bg-paper dark:bg-[#13151B] border border-line dark:border-nightLine focus:outline-none">
                 ${state.courses.length ? state.courses.map(co => `<option value="${co.id}" ${timerCourseId === co.id ? 'selected' : ''}>Studying: ${esc(co.code)} — ${esc(co.name)}</option>`).join('') : '<option value="">General Self-Study</option>'}
               </select>
             </div>
@@ -4584,7 +4959,7 @@ Rules for <studyflow_actions>:
               </button>
               <label class="cursor-pointer inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-paper dark:bg-slate-800 border border-line dark:border-nightLine text-xs font-semibold hover:border-accent-500">
                 <i data-lucide="upload" class="w-4 h-4"></i> Import JSON Backup
-                <input type="file" accept="application/json" class="hidden" onchange="importBackup(event)" />
+                <input id="import-backup-input" name="import-backup-input" type="file" accept="application/json" class="hidden" onchange="importBackup(event)" />
               </label>
               <button onclick="confirmResetDemo()" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-paper dark:bg-slate-800 border border-line dark:border-nightLine text-xs font-semibold hover:border-accent-500">
                 <i data-lucide="sparkles" class="w-4 h-4 text-accent-500"></i> Load Demo Data
@@ -4699,9 +5074,26 @@ Rules for <studyflow_actions>:
       reader.onload = () => {
         try {
           const parsed = JSON.parse(reader.result);
-          if (!Array.isArray(parsed.courses)) throw new Error('Invalid backup file format.');
+          if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.courses)) {
+            throw new Error('Invalid backup file format (missing courses array).');
+          }
+          const blank = getBlankState();
           const existingKey = state.settings.apiKey;
-          state = { ...getBlankState(), ...parsed, settings: { ...getBlankState().settings, ...(parsed.settings || {}), apiKey: existingKey } };
+          state = {
+            ...blank,
+            theme: parsed.theme === 'dark' ? 'dark' : 'light',
+            activeView: ['dashboard', 'syllabus', 'routine', 'chat', 'flashcards', 'timer', 'settings'].includes(parsed.activeView) ? parsed.activeView : 'dashboard',
+            settings: { ...blank.settings, ...(parsed.settings || {}), apiKey: existingKey },
+            courses: parsed.courses.filter(c => c && typeof c === 'object').map(c => ({ ...c, topics: Array.isArray(c.topics) ? c.topics : [] })),
+            routine: Array.isArray(parsed.routine) ? parsed.routine : [],
+            routineImage: parsed.routineImage || null,
+            chat: Array.isArray(parsed.chat) && parsed.chat.length ? parsed.chat : blank.chat,
+            flashcards: Array.isArray(parsed.flashcards) ? parsed.flashcards : [],
+            quiz: Array.isArray(parsed.quiz) ? parsed.quiz : [],
+            studyLogs: Array.isArray(parsed.studyLogs) ? parsed.studyLogs : [],
+            timer: { ...blank.timer, ...(parsed.timer || {}) },
+            timerRuntime: { ...blank.timerRuntime, ...(parsed.timerRuntime || {}) }
+          };
           safeSave();
           applyTheme();
           render();
@@ -4783,6 +5175,7 @@ Rules for <studyflow_actions>:
     // =========================================================================
     window.addEventListener('DOMContentLoaded', () => {
       applyTheme();
+      restoreTimerRuntime();
       updateTimerUI();
       render();
       initAmbientSanctuary();
@@ -4802,6 +5195,41 @@ Rules for <studyflow_actions>:
         if (target && target.closest && target.closest('[title="Resolve topic"]')) return;
         triggerCalmTouchRipple(e.clientX, e.clientY);
       }, { passive: true });
+
+      // Escape key closes active modal, notes drawer, or buddy panel
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const modalRoot = document.getElementById('modal-root');
+        if (modalRoot && !modalRoot.classList.contains('hidden')) {
+          closeModal();
+          return;
+        }
+        if (activeNotesTarget) {
+          closeNotesDrawer();
+          return;
+        }
+        if (buddyOpen) {
+          toggleBuddyPanel(false);
+        }
+      });
+
+      // Cross-tab localStorage sync
+      window.addEventListener('storage', (e) => {
+        if (e.key !== STORAGE_KEY) return;
+        const updated = safeLoad();
+        if (!updated) return;
+        state = updated;
+        applyTheme();
+        restoreTimerRuntime();
+        updateTimerUI();
+        render();
+        if (buddyOpen) renderBuddyPanel();
+      });
+
+      // Ensure mobile sidebar closes cleanly on viewport resize
+      window.addEventListener('resize', () => {
+        if (window.innerWidth < 1024) toggleMobileSidebar(false);
+      });
     });
   </script>
 </body>
